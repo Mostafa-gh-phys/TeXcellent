@@ -117,8 +117,15 @@
 .texcellent-pdf-page {
   position: relative;
   margin-inline: auto;
+  box-sizing: content-box;
   background-color: #ffffff;
   user-select: text;
+}
+
+.texcellent-pdf-page > canvas {
+  display: block;
+  margin: 0;
+  padding: 0;
 }
 
 .texcellent-pdf-page .textLayer {

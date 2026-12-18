@@ -6,9 +6,9 @@ import { EditorTheme } from '../utils/themes';
 import { createPolyfilledWorkerSrc, installMainThreadPdfPolyfills } from '../utils/pdfWorkerSetup';
 import {
   clampPageNumber,
+  computeAlignedCanvasMetrics,
   computeFitWidthScale,
   computeNextZoom,
-  computeOptimalDprScale,
   normalizeSyncText,
 } from '../utils/pdfSync';
 
@@ -104,6 +104,37 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
     width: 0,
     height: 0,
   });
+  const [devicePixelRatio, setDevicePixelRatio] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  );
+
+  // Re-render crisply when window moves across monitors or OS/WebKitGTK display scaling changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    let mql: MediaQueryList | null = null;
+    let disposed = false;
+
+    const handleDprChange = () => {
+      if (disposed) return;
+      const nextDpr = window.devicePixelRatio || 1;
+      setDevicePixelRatio(nextDpr);
+      bindWatcher(nextDpr);
+    };
+
+    const bindWatcher = (dprVal: number) => {
+      if (mql) {
+        mql.removeEventListener('change', handleDprChange);
+      }
+      mql = window.matchMedia(`(resolution: ${dprVal}dppx)`);
+      mql.addEventListener('change', handleDprChange);
+    };
+
+    bindWatcher(window.devicePixelRatio || 1);
+    return () => {
+      disposed = true;
+      if (mql) mql.removeEventListener('change', handleDprChange);
+    };
+  }, []);
 
   // Measure outer non-scrolling wrapper so scrollbar changes never cause ResizeObserver loops
   useEffect(() => {
@@ -235,34 +266,38 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         if (renderSeqRef.current !== mySeq) return;
 
         const cssViewport = page.getViewport({ scale: displayScale });
-        const cssWidth = Math.max(1, Math.round(cssViewport.width));
-        const cssHeight = Math.max(1, Math.round(cssViewport.height));
-
-        const clampedOutputScale = computeOptimalDprScale(outputScale, cssWidth, cssHeight);
+        const metrics = computeAlignedCanvasMetrics(
+          cssViewport.width,
+          cssViewport.height,
+          outputScale
+        );
+        const renderViewport = page.getViewport({
+          scale: displayScale * metrics.backingScale,
+        });
 
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d', { alpha: false });
         if (!context) return;
 
-        canvas.width = Math.max(1, Math.round(cssWidth * clampedOutputScale));
-        canvas.height = Math.max(1, Math.round(cssHeight * clampedOutputScale));
-        canvas.style.width = `${cssWidth}px`;
-        canvas.style.height = `${cssHeight}px`;
-        canvas.style.setProperty('image-rendering', 'high-quality');
-        canvas.dataset.supersample = clampedOutputScale.toFixed(2);
+        canvas.width = Math.max(1, Math.round(renderViewport.width));
+        canvas.height = Math.max(1, Math.round(renderViewport.height));
+        const exactCssWidth = canvas.width / metrics.backingScale;
+        const exactCssHeight = canvas.height / metrics.backingScale;
+        canvas.style.width = `${exactCssWidth}px`;
+        canvas.style.height = `${exactCssHeight}px`;
+        canvas.dataset.supersample = metrics.backingScale.toFixed(2);
+        canvas.dataset.dpr = outputScale.toFixed(2);
+        canvas.dataset.backingPx = `${canvas.width}x${canvas.height}`;
         canvas.dataset.testid = 'pdf-page-canvas';
         canvas.className = 'block';
         canvas.setAttribute('aria-label', `PDF page ${entry.pageNum}`);
 
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-
         const renderTask = page.render({
           canvasContext: context,
           canvas,
-          viewport: cssViewport,
-          transform: [clampedOutputScale, 0, 0, clampedOutputScale, 0, 0],
+          viewport: renderViewport,
           intent: 'display',
+          background: 'rgb(255, 255, 255)',
         });
         activeTasks.add(renderTask);
         await renderTask.promise;
@@ -270,8 +305,8 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
 
         if (renderSeqRef.current !== mySeq) return;
 
-        entry.wrapper.style.width = `${cssWidth}px`;
-        entry.wrapper.style.height = `${cssHeight}px`;
+        entry.wrapper.style.width = `${exactCssWidth}px`;
+        entry.wrapper.style.height = `${exactCssHeight}px`;
         entry.textLayerDiv.style.setProperty('--total-scale-factor', String(cssViewport.scale));
         entry.textLayerDiv.replaceChildren();
 
@@ -361,7 +396,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         const numPages = pdfDoc.numPages;
         setPageCount(numPages);
 
-        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || devicePixelRatio || 1 : 1;
         const measuredOuterWidth =
           outerWrapperRef.current?.clientWidth ||
           scrollContainerRef.current?.clientWidth ||
@@ -394,7 +429,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         const nextEntries: PageEntry[] = [];
         for (let pageNum = 1; pageNum <= numPages; pageNum++) {
           const wrapper = document.createElement('div');
-          wrapper.className = 'texcellent-pdf-page shadow-sm border border-neutral-200';
+          wrapper.className = 'texcellent-pdf-page shadow-sm ring-1 ring-neutral-200';
           wrapper.dataset.pageNumber = String(pageNum);
           wrapper.style.width = `${estWidth}px`;
           wrapper.style.height = `${estHeight}px`;
@@ -524,7 +559,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         }
       }
     };
-  }, [pdfUrl, zoom, fitMode, paneMetrics.width, paneMetrics.height]);
+  }, [pdfUrl, zoom, fitMode, paneMetrics.width, paneMetrics.height, devicePixelRatio]);
 
   // Jump to requested page number
   useEffect(() => {

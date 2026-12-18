@@ -1868,8 +1868,14 @@ async fn serve_static(State(state): State<AppState>, uri: Uri) -> impl IntoRespo
         candidate = dist_root.join(safe_buf);
     }
 
+    let is_asset_path = rel.starts_with("pdfjs/")
+        || rel.starts_with("assets/")
+        || Path::new(rel).extension().is_some();
+
     let file_to_serve = if candidate.is_file() {
         candidate
+    } else if is_asset_path {
+        return (StatusCode::NOT_FOUND, "Static asset not found").into_response();
     } else {
         dist_root.join("index.html")
     };
@@ -1884,9 +1890,18 @@ async fn serve_static(State(state): State<AppState>, uri: Uri) -> impl IntoRespo
             let mime = match ext.as_str() {
                 "mjs" | "js" => "application/javascript; charset=utf-8".to_string(),
                 "wasm" => "application/wasm".to_string(),
+                "bcmap" => "application/octet-stream".to_string(),
                 "css" => "text/css; charset=utf-8".to_string(),
                 "html" => "text/html; charset=utf-8".to_string(),
                 "svg" => "image/svg+xml".to_string(),
+                "png" => "image/png".to_string(),
+                "jpg" | "jpeg" => "image/jpeg".to_string(),
+                "webp" => "image/webp".to_string(),
+                "ttf" => "font/ttf".to_string(),
+                "otf" => "font/otf".to_string(),
+                "pfb" => "application/x-font-type1".to_string(),
+                "woff" => "font/woff".to_string(),
+                "woff2" => "font/woff2".to_string(),
                 "json" | "webmanifest" => "application/json; charset=utf-8".to_string(),
                 "ico" => "image/x-icon".to_string(),
                 _ => mime_guess::from_path(&file_to_serve)

@@ -265,23 +265,72 @@ export function computeFitWidthScale(
   return Math.min(2.4, Math.max(0.45, availableWidth / unscaledPageWidth));
 }
 
+export interface AlignedCanvasMetrics {
+  backingScale: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  cssWidth: number;
+  cssHeight: number;
+}
+
 export function computeOptimalDprScale(
   dpr: number,
   cssWidth: number,
   cssHeight: number,
-  maxDimension = 4096,
-  maxPixels = 12_000_000
+  maxDimension = 8192,
+  maxPixels = 24_000_000
 ): number {
-  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  let scale = Math.min(3, Math.max(2, safeDpr * 1.75));
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
+  const maxDimSide = Math.max(safeW, safeH);
+  const area = safeW * safeH;
 
-  if (safeW * scale > maxDimension || safeH * scale > maxDimension) {
-    scale = Math.min(scale, maxDimension / Math.max(safeW, safeH));
+  const fitsLimits = (s: number): boolean =>
+    safeW * s <= maxDimension && safeH * s <= maxDimension && area * s * s <= maxPixels;
+
+  // Prefer exact 2× physical pixel supersampling (2.0 on 1×, 2.5 on 1.25×, 3.0 on 1.5×, 4.0 on 2×)
+  // so WebKitGTK, WebView2, and Chromium never blur strokes with fractional downsampling.
+  const doublePhysical = Number((safeDpr * 2).toFixed(2));
+  if (fitsLimits(doublePhysical)) {
+    return Math.max(1, doublePhysical);
   }
-  if (safeW * safeH * scale * scale > maxPixels) {
-    scale = Math.min(scale, Math.sqrt(maxPixels / (safeW * safeH)));
+
+  // If 2× physical exceeds canvas limits (e.g., high zoom on HiDPI), snap cleanly to 1:1 physical pixels.
+  const exactPhysical = Number(safeDpr.toFixed(2));
+  if (exactPhysical >= 1 && fitsLimits(exactPhysical)) {
+    return exactPhysical;
   }
-  return Math.max(1, Number(scale.toFixed(2)));
+
+  // Last-resort clamp for exceptionally large poster pages to prevent GPU/RAM exhaustion.
+  let clamped = exactPhysical;
+  if (maxDimSide * clamped > maxDimension) {
+    clamped = Math.min(clamped, maxDimension / maxDimSide);
+  }
+  if (area * clamped * clamped > maxPixels) {
+    clamped = Math.min(clamped, Math.sqrt(maxPixels / area));
+  }
+  return Math.max(1, Number(clamped.toFixed(2)));
 }
+
+export function computeAlignedCanvasMetrics(
+  viewportWidth: number,
+  viewportHeight: number,
+  dpr: number,
+  maxDimension = 8192,
+  maxPixels = 24_000_000
+): AlignedCanvasMetrics {
+  const safeW = Math.max(1, viewportWidth);
+  const safeH = Math.max(1, viewportHeight);
+  const backingScale = computeOptimalDprScale(dpr, safeW, safeH, maxDimension, maxPixels);
+  const pixelWidth = Math.max(1, Math.round(safeW * backingScale));
+  const pixelHeight = Math.max(1, Math.round(safeH * backingScale));
+  return {
+    backingScale,
+    pixelWidth,
+    pixelHeight,
+    cssWidth: pixelWidth / backingScale,
+    cssHeight: pixelHeight / backingScale,
+  };
+}
+

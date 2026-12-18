@@ -852,53 +852,338 @@ fn pdf_escape_ascii(input: &str) -> String {
     out
 }
 
-/// Pure-Rust minimal valid PDF 1.4 generator used only when no local TeX Live / MiKTeX
-/// installation is detected on the host machine.
-pub fn build_minimal_pdf_from_latex(title: &str, source: &str) -> (Vec<u8>, usize) {
-    let mut text_lines = Vec::new();
-    text_lines.push(if title.trim().is_empty() {
-        "TeXcellent Document".to_string()
-    } else {
-        title.trim().to_string()
-    });
-    text_lines.push("Built-in Rust Fallback Preview (install TeX Live / MiKTeX for full typesetting)".to_string());
-    text_lines.push(String::new());
+fn strip_basic_latex_inline(input: &str) -> String {
+    let comment_re = Regex::new(r"(^|[^\\])%.*$").unwrap();
+    let drop_cmd_re = Regex::new(
+        r"\\(?:label|ref|eqref|cite|parencite|textcite|citep|citet)\b(?:\[[^\]]*\])*\{[^}]*\}",
+    )
+    .unwrap();
+    let inline_cmd_re = Regex::new(
+        r"\\(?:textbf|textit|emph|texttt|textrm|underline|lr|rl|text)\*?\{([^{}]*)\}",
+    )
+    .unwrap();
+    let generic_cmd_re = Regex::new(r"\\[a-zA-Z@]+\*?").unwrap();
+    let space_re = Regex::new(r"\s+").unwrap();
 
-    for raw in source.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('%') {
-            continue;
-        }
-        let cleaned = trimmed.chars().take(92).collect::<String>();
-        text_lines.push(cleaned);
-        if text_lines.len() >= 48 {
+    let mut cleaned = comment_re.replace_all(input, "$1").to_string();
+    cleaned = drop_cmd_re.replace_all(&cleaned, "").to_string();
+    for _ in 0..3 {
+        let next = inline_cmd_re.replace_all(&cleaned, "$1").to_string();
+        if next == cleaned {
             break;
         }
+        cleaned = next;
     }
+    cleaned = generic_cmd_re.replace_all(&cleaned, " ").to_string();
+    cleaned = cleaned.replace(['{', '}', '$'], "");
+    cleaned = cleaned.replace('~', " ");
+    space_re.replace_all(&cleaned, " ").trim().to_string()
+}
 
-    let mut content = String::from("BT\n/F1 11 Tf\n54 790 Td\n15 TL\n");
-    for (i, line) in text_lines.iter().enumerate() {
-        let escaped = pdf_escape_ascii(line);
-        if i == 0 {
-            content.push_str(&format!("/F1 15 Tf ({escaped}) Tj\n/F1 10 Tf T*\n"));
+fn wrap_pdf_lines(text: &str, max_chars: usize) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let limit = max_chars.max(20);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+
+    for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if current.is_empty() {
+            if word_len > limit {
+                let chars: Vec<char> = word.chars().collect();
+                for chunk in chars.chunks(limit) {
+                    lines.push(chunk.iter().collect::<String>());
+                }
+            } else {
+                current.push_str(word);
+            }
+        } else if current.chars().count() + 1 + word_len <= limit {
+            current.push(' ');
+            current.push_str(word);
         } else {
-            content.push_str(&format!("({escaped}) Tj T*\n"));
+            lines.push(current);
+            current = String::new();
+            if word_len > limit {
+                let chars: Vec<char> = word.chars().collect();
+                for chunk in chars.chunks(limit) {
+                    lines.push(chunk.iter().collect::<String>());
+                }
+            } else {
+                current.push_str(word);
+            }
         }
     }
-    content.push_str("ET\n");
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
 
+struct PdfTextBlock {
+    font: &'static str,
+    size: f32,
+    leading: f32,
+    gap_before: f32,
+    gap_after: f32,
+    is_muted: bool,
+    rule_after: bool,
+    text: String,
+    max_chars: usize,
+}
+
+/// Pure-Rust valid PDF 1.4 vector generator used only when no local TeX Live / MiKTeX
+/// installation is detected on the host machine.
+pub fn build_minimal_pdf_from_latex(title: &str, source: &str) -> (Vec<u8>, usize) {
+    let title_re = Regex::new(r"\\title\*?\{([^}]+)\}").unwrap();
+    let author_re = Regex::new(r"\\author\*?\{([^}]+)\}").unwrap();
+    let section_re = Regex::new(r"^\\(section|subsection|subsubsection)\*?\{([^}]+)\}").unwrap();
+    let skip_re = Regex::new(
+        r"^\\(?:documentclass|usepackage|geometry|hypersetup|settextfont|setlatintextfont|defpersianfont|pagestyle|thispagestyle|maketitle|tableofcontents|bibliography|bibliographystyle|addbibresource|begin|end|setlength|newcommand|renewcommand|definecolor|lstset|input|include)\b",
+    )
+    .unwrap();
+
+    let doc_title = title_re
+        .captures(source)
+        .map(|c| strip_basic_latex_inline(&c[1]))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if title.trim().is_empty() {
+                "TeXcellent Document".to_string()
+            } else {
+                title.trim().to_string()
+            }
+        });
+    let doc_author = author_re
+        .captures(source)
+        .map(|c| strip_basic_latex_inline(&c[1]))
+        .filter(|s| !s.is_empty());
+
+    let body = if let Some((_, after_begin)) = source.split_once("\\begin{document}") {
+        after_begin
+            .split_once("\\end{document}")
+            .map(|(inside, _)| inside)
+            .unwrap_or(after_begin)
+    } else {
+        source
+    };
+
+    let mut blocks: Vec<PdfTextBlock> = Vec::new();
+    blocks.push(PdfTextBlock {
+        font: "/F2",
+        size: 18.0,
+        leading: 23.0,
+        gap_before: 0.0,
+        gap_after: 4.0,
+        is_muted: false,
+        rule_after: false,
+        text: doc_title,
+        max_chars: 52,
+    });
+    if let Some(author) = doc_author {
+        blocks.push(PdfTextBlock {
+            font: "/F1",
+            size: 10.5,
+            leading: 14.5,
+            gap_before: 0.0,
+            gap_after: 4.0,
+            is_muted: true,
+            rule_after: false,
+            text: author,
+            max_chars: 82,
+        });
+    }
+    blocks.push(PdfTextBlock {
+        font: "/F3",
+        size: 8.5,
+        leading: 12.0,
+        gap_before: 0.0,
+        gap_after: 12.0,
+        is_muted: true,
+        rule_after: true,
+        text: "Built-in fallback preview - install TeX Live or MiKTeX for full LaTeX & XePersian typesetting."
+            .to_string(),
+        max_chars: 96,
+    });
+
+    let mut paragraph_buf = String::new();
+    let flush_para = |buf: &mut String, out: &mut Vec<PdfTextBlock>| {
+        let cleaned = strip_basic_latex_inline(buf);
+        buf.clear();
+        if !cleaned.is_empty() {
+            out.push(PdfTextBlock {
+                font: "/F1",
+                size: 10.5,
+                leading: 15.0,
+                gap_before: 0.0,
+                gap_after: 7.0,
+                is_muted: false,
+                rule_after: false,
+                text: cleaned,
+                max_chars: 84,
+            });
+        }
+    };
+
+    for raw in body.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            flush_para(&mut paragraph_buf, &mut blocks);
+            continue;
+        }
+        if trimmed.starts_with('%') {
+            continue;
+        }
+        if let Some(cap) = section_re.captures(trimmed) {
+            flush_para(&mut paragraph_buf, &mut blocks);
+            let level = &cap[1];
+            let heading = strip_basic_latex_inline(&cap[2]);
+            if !heading.is_empty() {
+                let (size, leading, gap_before, max_chars) = match level {
+                    "section" => (13.5, 18.0, 10.0, 62),
+                    "subsection" => (11.5, 16.0, 8.0, 72),
+                    _ => (10.5, 14.5, 6.0, 80),
+                };
+                blocks.push(PdfTextBlock {
+                    font: "/F2",
+                    size,
+                    leading,
+                    gap_before,
+                    gap_after: 4.0,
+                    is_muted: false,
+                    rule_after: false,
+                    text: heading,
+                    max_chars,
+                });
+            }
+            continue;
+        }
+        if let Some(item_rest) = trimmed.strip_prefix("\\item") {
+            flush_para(&mut paragraph_buf, &mut blocks);
+            let cleaned = strip_basic_latex_inline(item_rest);
+            if !cleaned.is_empty() {
+                blocks.push(PdfTextBlock {
+                    font: "/F1",
+                    size: 10.5,
+                    leading: 14.5,
+                    gap_before: 0.0,
+                    gap_after: 3.0,
+                    is_muted: false,
+                    rule_after: false,
+                    text: format!("- {cleaned}"),
+                    max_chars: 80,
+                });
+            }
+            continue;
+        }
+        if skip_re.is_match(trimmed) {
+            flush_para(&mut paragraph_buf, &mut blocks);
+            continue;
+        }
+        if !paragraph_buf.is_empty() {
+            paragraph_buf.push(' ');
+        }
+        paragraph_buf.push_str(trimmed);
+    }
+    flush_para(&mut paragraph_buf, &mut blocks);
+
+    let margin_x = 56.0_f32;
+    let page_top_y = 782.0_f32;
+    let page_bottom_y = 58.0_f32;
+
+    let mut pages_streams: Vec<String> = Vec::new();
+    let mut current_stream = String::new();
+    let mut cursor_y = page_top_y;
+
+    for block in &blocks {
+        let wrapped = wrap_pdf_lines(&block.text, block.max_chars);
+        if wrapped.is_empty() {
+            continue;
+        }
+        if cursor_y - block.gap_before - block.leading < page_bottom_y && !current_stream.is_empty() {
+            pages_streams.push(current_stream);
+            current_stream = String::new();
+            cursor_y = page_top_y;
+        }
+        cursor_y -= block.gap_before;
+        if block.is_muted {
+            current_stream.push_str("0.38 0.40 0.44 rg\n");
+        } else {
+            current_stream.push_str("0.08 0.08 0.10 rg\n");
+        }
+
+        for line in wrapped {
+            if cursor_y - block.leading < page_bottom_y && !current_stream.is_empty() {
+                pages_streams.push(current_stream);
+                current_stream = String::new();
+                cursor_y = page_top_y;
+                if block.is_muted {
+                    current_stream.push_str("0.38 0.40 0.44 rg\n");
+                } else {
+                    current_stream.push_str("0.08 0.08 0.10 rg\n");
+                }
+            }
+            let escaped = pdf_escape_ascii(&line);
+            current_stream.push_str(&format!(
+                "BT\n{} {:.1} Tf\n{:.1} {:.1} Td\n({escaped}) Tj\nET\n",
+                block.font, block.size, margin_x, cursor_y
+            ));
+            cursor_y -= block.leading;
+        }
+
+        if block.rule_after {
+            let rule_y = cursor_y + 4.0;
+            current_stream.push_str(&format!(
+                "0.82 0.84 0.87 RG\n0.6 w\n{:.1} {:.1} m\n{:.1} {:.1} l\nS\n",
+                margin_x,
+                rule_y,
+                595.0 - margin_x,
+                rule_y
+            ));
+        }
+        cursor_y -= block.gap_after;
+    }
+
+    if !current_stream.is_empty() || pages_streams.is_empty() {
+        pages_streams.push(current_stream);
+    }
+
+    let page_count = pages_streams.len().max(1);
     let mut objects: Vec<String> = Vec::new();
+    let mut kids_refs = Vec::with_capacity(page_count);
+    for i in 0..page_count {
+        kids_refs.push(format!("{} 0 R", 6 + i * 2));
+    }
+
     objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string());
-    objects.push("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string());
-    objects.push(
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n".to_string(),
-    );
-    objects.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string());
     objects.push(format!(
-        "5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
-        content.len(),
-        content
+        "2 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n",
+        kids_refs.join(" "),
+        page_count
     ));
+    objects.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string());
+    objects.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n".to_string());
+    objects.push("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>\nendobj\n".to_string());
+
+    for (i, mut content) in pages_streams.into_iter().enumerate() {
+        let footer = format!(
+            "0.45 0.47 0.50 rg\nBT\n/F1 8.5 Tf\n278.0 30.0 Td\n({} / {}) Tj\nET\n",
+            i + 1,
+            page_count
+        );
+        content.push_str(&footer);
+        let page_obj_num = 6 + i * 2;
+        let content_obj_num = page_obj_num + 1;
+        objects.push(format!(
+            "{page_obj_num} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {content_obj_num} 0 R >>\nendobj\n"
+        ));
+        objects.push(format!(
+            "{content_obj_num} 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+            content.len(),
+            content
+        ));
+    }
 
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
@@ -920,7 +1205,7 @@ pub fn build_minimal_pdf_from_latex(title: &str, source: &str) -> (Vec<u8>, usiz
         .as_bytes(),
     );
 
-    (pdf, 1)
+    (pdf, page_count)
 }
 
 #[cfg(test)]

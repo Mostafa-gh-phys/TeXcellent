@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ProjectFile } from '../types/latex';
 import {
   clampPageNumber,
+  computeAlignedCanvasMetrics,
   computeFitWidthScale,
   computeNextZoom,
   computeOptimalDprScale,
@@ -107,9 +108,22 @@ test('clampPageNumber, computeNextZoom, computeFitWidthScale, and computeOptimal
   const fit = computeFitWidthScale(640, 595.28, 32);
   assert.ok(fit > 1.0 && fit < 1.1);
 
-  const scaleNormal = computeOptimalDprScale(1, 600, 840);
-  assert.equal(scaleNormal, 2);
+  assert.equal(computeOptimalDprScale(1, 600, 840), 2);
+  assert.equal(computeOptimalDprScale(1.25, 600, 840), 2.5);
+  assert.equal(computeOptimalDprScale(1.5, 600, 840), 3);
+  assert.equal(computeOptimalDprScale(2, 600, 840), 4);
+
+  // At 200%-250% zoom on HiDPI, snaps cleanly to exact 1:1 physical DPR (2.0) instead of fractional blur
+  assert.equal(computeOptimalDprScale(2, 1400, 1980), 2);
+  assert.equal(computeOptimalDprScale(1, 1720, 2433), 2);
 
   const scaleHuge = computeOptimalDprScale(2, 3000, 4200);
   assert.ok(scaleHuge >= 1 && scaleHuge <= 1.4);
+
+  const aligned = computeAlignedCanvasMetrics(595.28, 841.89, 1.5);
+  assert.equal(aligned.backingScale, 3);
+  assert.equal(aligned.pixelWidth, Math.round(595.28 * 3));
+  assert.equal(aligned.pixelHeight, Math.round(841.89 * 3));
+  assert.ok(Math.abs(aligned.cssWidth * aligned.backingScale - aligned.pixelWidth) < 1e-6);
+  assert.ok(Math.abs(aligned.cssHeight * aligned.backingScale - aligned.pixelHeight) < 1e-6);
 });
