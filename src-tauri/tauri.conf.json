@@ -16,7 +16,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["appimage", "nsis"],
     "icon": [
       "../packaging/icons/32x32.png",
       "../packaging/icons/128x128.png",
