@@ -773,7 +773,7 @@ pub fn parse_native_tex_diagnostics(
     }
 
     if !compile_ok && !entries.iter().any(|e| e.level == "error") {
-        push_unique(CompileLogEntry {
+        entries.push(CompileLogEntry {
             level: "error".to_string(),
             file: None,
             line: None,

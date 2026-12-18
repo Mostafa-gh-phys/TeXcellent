@@ -46,8 +46,9 @@ fn resolve_dist_dir(app: &tauri::App) -> Option<PathBuf> {
 
 fn bind_preferred_port() -> (std::net::TcpListener, u16) {
     let preferred: SocketAddr = ([127, 0, 0, 1], 3000).into();
+    let fallback: SocketAddr = ([127, 0, 0, 1], 0).into();
     let listener = std::net::TcpListener::bind(preferred)
-        .or_else(|_| std::net::TcpListener::bind(([127, 0, 0, 1], 0)))
+        .or_else(|_| std::net::TcpListener::bind(fallback))
         .expect("Failed to bind local TeXcellent server port");
     listener
         .set_nonblocking(true)
