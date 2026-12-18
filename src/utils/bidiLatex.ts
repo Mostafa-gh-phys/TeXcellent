@@ -1,4 +1,4 @@
-import { DirectionMode } from '../types/latex';
+import type { DirectionMode } from '../types/latex.ts';
 
 // Strong RTL Unicode ranges: Hebrew, Arabic, Persian, Syriac, Thaana, Presentation Forms
 const RTL_CHAR_REGEX = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;

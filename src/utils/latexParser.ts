@@ -1,5 +1,5 @@
-import { CompileLogEntry, CompilerMode, TexDistribution, TexEdition } from '../types/latex';
-import { hasRtlChar } from './bidiLatex';
+import type { CompileLogEntry, CompilerMode, TexDistribution, TexEdition } from '../types/latex.ts';
+import { hasRtlChar } from './bidiLatex.ts';
 
 export interface ParsedInlineSegment {
   kind: 'text' | 'bold' | 'italic' | 'code' | 'underline' | 'math' | 'link' | 'lr' | 'rl' | 'ref';

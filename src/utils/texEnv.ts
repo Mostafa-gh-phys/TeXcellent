@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { CompileLogEntry, CompilerMode, OutputFormat } from '../types/latex';
+import type { CompileLogEntry, CompilerMode, OutputFormat } from '../types/latex.ts';
 
 const KNOWN_TEX_BIN_NAMES = new Set([
   'xelatex',
@@ -145,7 +145,7 @@ export function normalizeCustomTexPathEntries(rawPath?: string | null): string[]
   return Array.from(new Set(entries));
 }
 
-export { inferPreferredCompilerMode } from './compilerArgs';
+export { inferPreferredCompilerMode } from './compilerArgs.ts';
 
 /**
  * Extracts a clear, actionable primary error message from a TeX compiler log.

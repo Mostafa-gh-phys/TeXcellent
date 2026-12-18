@@ -57,6 +57,7 @@ import {
   findForwardSyncTarget,
   findSourceLineForPdfText,
 } from './utils/pdfSync';
+import { isDesktopShellRuntime, shouldPromptBeforeUnload } from './utils/desktopShell';
 import { LatexCodeEditor } from './components/LatexCodeEditor';
 import { PdfPreviewPane } from './components/PdfPreviewPane';
 import type { PdfForwardSyncRequest } from './components/PdfBinaryCanvasViewer';
@@ -571,9 +572,16 @@ export default function App() {
     };
   }, []);
 
-  // Warn user before closing or reloading when files have unsaved changes
+  // Warn user before closing or reloading browser tabs when files have unsaved changes.
+  // Desktop shells (Electron / Tauri) auto-persist workspace state on edit/pagehide and
+  // silently block window close if beforeunload calls preventDefault().
   useEffect(() => {
-    if (isExternalPreviewWindow || dirtyFileIds.size === 0) return;
+    const shouldWarn = shouldPromptBeforeUnload({
+      isExternalPreviewWindow,
+      dirtyCount: dirtyFileIds.size,
+      isDesktopShell: isDesktopShellRuntime(),
+    });
+    if (!shouldWarn) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';

@@ -1,4 +1,4 @@
-import { ParsedLatexDocument } from './latexParser';
+import type { ParsedLatexDocument } from './latexParser.ts';
 
 export function isInspectableTextArtifact(name: string): boolean {
   return /\.(aux|log|toc|bbl|blg|out|lof|lot|bcf|run\.xml|fls)$/i.test(name);

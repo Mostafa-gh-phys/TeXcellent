@@ -9,6 +9,10 @@ test('shouldIncludeAppPublishFile permits only TeXcellent app source and packagi
   assert.equal(shouldIncludeAppPublishFile('packaging/icon.ico'), true);
   assert.equal(shouldIncludeAppPublishFile('scripts/package-desktop.mjs'), true);
   assert.equal(shouldIncludeAppPublishFile('.github/workflows/build-desktop.yml'), true);
+  assert.equal(shouldIncludeAppPublishFile('.github/workflows/build-tauri.yml'), true);
+  assert.equal(shouldIncludeAppPublishFile('src-tauri/Cargo.toml'), true);
+  assert.equal(shouldIncludeAppPublishFile('src-tauri/tauri.conf.json'), true);
+  assert.equal(shouldIncludeAppPublishFile('src-tauri/src/lib.rs'), true);
   assert.equal(shouldIncludeAppPublishFile('.env.example'), true);
   assert.equal(shouldIncludeAppPublishFile('public/favicon.svg'), true);
 });
@@ -20,6 +24,7 @@ test('shouldIncludeAppPublishFile blocks personal projects, compiled outputs, se
   assert.equal(shouldIncludeAppPublishFile('src/notes/main.aux'), false);
   assert.equal(shouldIncludeAppPublishFile('src/notes/main.synctex.gz'), false);
   assert.equal(shouldIncludeAppPublishFile('public/assets/aistudio/error.txt'), false);
+  assert.equal(shouldIncludeAppPublishFile('src-tauri/target/release/texcellent'), false);
   assert.equal(shouldIncludeAppPublishFile('.env'), false);
   assert.equal(shouldIncludeAppPublishFile('.env.local'), false);
   assert.equal(shouldIncludeAppPublishFile('release/TeXcellent.exe'), false);

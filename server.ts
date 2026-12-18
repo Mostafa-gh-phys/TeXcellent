@@ -11,13 +11,13 @@ import { GoogleGenAI, Type } from '@google/genai';
 import JSZip from 'jszip';
 import { PDFDocument, PDFFont, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { inlineProjectInputs, parseLatexDocument, validateLatexBuild } from './src/utils/latexParser';
-import { latexMathToUnicode, splitBidiRunsForFontkit } from './src/utils/pdfTextShaper';
+import { inlineProjectInputs, parseLatexDocument, validateLatexBuild } from './src/utils/latexParser.ts';
+import { latexMathToUnicode, splitBidiRunsForFontkit } from './src/utils/pdfTextShaper.ts';
 import {
   generateSyntheticAuxContent,
   getArtifactMimeType,
   isInspectableTextArtifact,
-} from './src/utils/texArtifacts';
+} from './src/utils/texArtifacts.ts';
 import {
   buildCompilerCliArgs,
   inferProjectCompilerMode,
@@ -25,14 +25,14 @@ import {
   resolvePassCount,
   sanitizeRelativeTeXPath,
   stripLatexComments,
-} from './src/utils/compilerArgs';
+} from './src/utils/compilerArgs.ts';
 import {
   extractPrimaryTexError,
   normalizeCustomTexPathEntries,
   parseNativeTexDiagnostics,
   sanitizeTexChildEnv,
-} from './src/utils/texEnv';
-import { shouldIncludeAppPublishFile } from './src/utils/appPublishFilter';
+} from './src/utils/texEnv.ts';
+import { shouldIncludeAppPublishFile } from './src/utils/appPublishFilter.ts';
 import type {
   BibliographyTool,
   CompileGeneratedFile,
@@ -44,7 +44,7 @@ import type {
   ProjectFile,
   TexDistribution,
   TexEdition,
-} from './src/types/latex';
+} from './src/types/latex.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -2013,6 +2013,8 @@ async function startServer() {
         'dist',
         'dist-server',
         'release',
+        'target',
+        'src-tauri/target',
         '.git',
         '.playwright-cli',
         '.aistudio',
@@ -2032,6 +2034,8 @@ async function startServer() {
               rel.startsWith('.github/workflows') ||
               rel === 'src' ||
               rel.startsWith('src/') ||
+              rel === 'src-tauri' ||
+              rel.startsWith('src-tauri/') ||
               rel === 'scripts' ||
               rel.startsWith('scripts/') ||
               rel === 'electron' ||
@@ -2372,9 +2376,40 @@ async function startServer() {
     });
   }
 
+  const stopServer = () =>
+    new Promise<void>((resolve) => {
+      try {
+        if (typeof httpServer.closeAllConnections === 'function') {
+          httpServer.closeAllConnections();
+        }
+        if (typeof httpServer.closeIdleConnections === 'function') {
+          httpServer.closeIdleConnections();
+        }
+        httpServer.close(() => resolve());
+        const fallback = setTimeout(resolve, 250);
+        fallback.unref();
+      } catch {
+        resolve();
+      }
+    });
+
+  (globalThis as Record<string, unknown>).__TEXCELLENT_HTTP_SERVER__ = httpServer;
+  (globalThis as Record<string, unknown>).__TEXCELLENT_STOP_SERVER__ = stopServer;
+
+  const onSignal = () => {
+    stopServer().finally(() => {
+      process.exit(0);
+    });
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`TeXcellent studio server running on http://localhost:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start TeXcellent server:', err);
+  process.exit(1);
+});

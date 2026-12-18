@@ -17,10 +17,12 @@ const ALLOWED_DIR_PREFIXES = [
   'public/',
   'scripts/',
   'src/',
+  'src-tauri/',
 ];
 
 const BLOCKED_DIR_PREFIXES = [
   'public/assets/aistudio/',
+  'src-tauri/target/',
 ];
 
 const BLOCKED_EXTENSIONS = /\.(?:aux|bbl|bcf|blg|db|fdb_latexmk|fls|log|nav|out|pdf|run\.xml|snm|sqlite|sqlite3|synctex|synctex\.gz|toc|zip)$/i;

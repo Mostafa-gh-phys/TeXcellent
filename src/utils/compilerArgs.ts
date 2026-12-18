@@ -3,7 +3,7 @@ import type {
   CompilerMode,
   CompilerSettings,
   ProjectFile,
-} from '../types/latex';
+} from '../types/latex.ts';
 
 export const DEFAULT_COMPILER_SETTINGS: CompilerSettings = {
   compilerMode: 'xelatex',
