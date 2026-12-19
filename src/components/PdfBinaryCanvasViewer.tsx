@@ -40,6 +40,7 @@ interface PdfBinaryCanvasViewerProps {
   onSearchMatchesChange?: (matchCount: number) => void;
   onInverseSync?: (clickedText: string, clickedWord?: string) => void;
   onSwitchToNative?: () => void;
+  onSwitchToTypeset?: () => void;
 }
 
 interface PageEntry {
@@ -66,6 +67,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
   onSearchMatchesChange,
   onInverseSync,
   onSwitchToNative,
+  onSwitchToTypeset,
 }) => {
   const outerWrapperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -816,6 +818,16 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
               <span>{error}</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
+              {onSwitchToTypeset && (
+                <button
+                  type="button"
+                  onClick={onSwitchToTypeset}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-red-300 bg-white text-red-900 font-semibold hover:bg-red-100"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Use Typeset (KaTeX) View
+                </button>
+              )}
               {onSwitchToNative && (
                 <button
                   type="button"

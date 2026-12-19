@@ -33,7 +33,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/compiler/status", get(compiler_status))
         .route("/api/compiler/test", post(compiler_test))
         .route("/api/compile", post(compile_latex))
+        .route("/api/pdf/open-external", post(open_pdf_external))
         .route("/api/pdf/:id", get(get_compiled_pdf))
+        .route("/api/fonts/:name", get(get_system_font))
         .route("/api/compile/:id/artifact/:name", get(get_compiled_artifact))
         .route("/api/compile/:id/bundle", get(get_compiled_bundle))
         .route("/api/ai/status", get(ai_status))
@@ -724,6 +726,160 @@ async fn get_compiled_pdf(
         )
             .into_response(),
     }
+}
+
+async fn open_pdf_external(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let compile_id = body
+        .get("compileId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let raw_filename = body
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("document.pdf");
+    let mut safe_name = safe_basename(raw_filename);
+    if !safe_name.to_ascii_lowercase().ends_with(".pdf") {
+        safe_name.push_str(".pdf");
+    }
+
+    let pdf_bytes: Option<Vec<u8>> = if let Some(b64) = body
+        .get("pdfBase64")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let clean = b64.rsplit_once(',').map(|(_, d)| d).unwrap_or(b64);
+        BASE64.decode(clean.trim()).ok()
+    } else if !compile_id.is_empty() {
+        state.get_pdf(compile_id).map(|e| e.buffer)
+    } else {
+        None
+    };
+
+    let Some(bytes) = pdf_bytes else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No compiled PDF available to open externally." })),
+        )
+            .into_response();
+    };
+
+    let out_dir = std::env::temp_dir().join("texcellent-preview");
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to prepare preview folder: {e}") })),
+        )
+            .into_response();
+    }
+    let out_path = out_dir.join(&safe_name);
+    if let Err(e) = std::fs::write(&out_path, &bytes) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to write preview PDF: {e}") })),
+        )
+            .into_response();
+    }
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = {
+        let target = out_path.to_string_lossy().to_string();
+        Command::new("cmd").args(["/C", "start", "", &target]).spawn()
+    };
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = Command::new("open").arg(&out_path).spawn();
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let spawn_res = Command::new("xdg-open").arg(&out_path).spawn();
+
+    match spawn_res {
+        Ok(_) => Json(json!({
+            "success": true,
+            "path": out_path.to_string_lossy().to_string()
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to launch system PDF viewer: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_system_font(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> impl IntoResponse {
+    let safe_name = safe_basename(&name);
+    let system_candidates: &[&str] = match safe_name.as_str() {
+        "DejaVuSans.ttf" => &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ],
+        "DejaVuSans-Bold.ttf" => &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        ],
+        "DejaVuSansMono.ttf" => &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "C:\\Windows\\Fonts\\consola.ttf",
+        ],
+        "NotoSansArabic-Regular.ttf" => &[
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:\\Windows\\Fonts\\tahoma.ttf",
+        ],
+        "NotoSansArabic-Bold.ttf" => &[
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "C:\\Windows\\Fonts\\tahomabd.ttf",
+        ],
+        _ => return (StatusCode::NOT_FOUND, "Font not allowed").into_response(),
+    };
+
+    if let Some(dist_root) = &state.dist_dir {
+        let bundled = dist_root.join("fonts").join(&safe_name);
+        if bundled.is_file() {
+            if let Ok(bytes) = tokio::fs::read(&bundled).await {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "font/ttf")
+                    .header(header::CACHE_CONTROL, "public, max-age=86400")
+                    .body(Body::from(bytes))
+                    .unwrap();
+            }
+        }
+    }
+
+    for candidate in system_candidates {
+        let p = Path::new(candidate);
+        if p.is_file() {
+            if let Ok(bytes) = tokio::fs::read(p).await {
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "font/ttf")
+                    .header(header::CACHE_CONTROL, "public, max-age=86400")
+                    .body(Body::from(bytes))
+                    .unwrap();
+            }
+        }
+    }
+
+    (StatusCode::NOT_FOUND, "Font not found").into_response()
 }
 
 async fn get_compiled_artifact(

@@ -57,7 +57,15 @@ import {
   findForwardSyncTarget,
   findSourceLineForPdfText,
 } from './utils/pdfSync';
-import { isDesktopShellRuntime, shouldPromptBeforeUnload } from './utils/desktopShell';
+import {
+  isDesktopShellRuntime,
+  isTauriShellRuntime,
+  shouldPromptBeforeUnload,
+} from './utils/desktopShell';
+import {
+  renderBuiltInPdfClientSide,
+  shouldUpgradeToClientBuiltInPdf,
+} from './utils/builtinPdfRenderer';
 import { LatexCodeEditor } from './components/LatexCodeEditor';
 import { PdfPreviewPane } from './components/PdfPreviewPane';
 import type { PdfForwardSyncRequest } from './components/PdfBinaryCanvasViewer';
@@ -251,6 +259,17 @@ export default function App() {
   const saveNoticeTimerRef = useRef<number | null>(null);
   const compileAbortRef = useRef<AbortController | null>(null);
   const compileSeqRef = useRef(0);
+  const lastClientPdfBlobUrlRef = useRef<string | null>(null);
+  const lastClientPdfBytesRef = useRef<Uint8Array | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (lastClientPdfBlobUrlRef.current) {
+        URL.revokeObjectURL(lastClientPdfBlobUrlRef.current);
+        lastClientPdfBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const theme = EDITOR_THEMES[themeId] || EDITOR_THEMES['github-light'];
   const editorFont = EDITOR_FONTS[editorFontId] || EDITOR_FONTS.jetbrains;
@@ -472,11 +491,49 @@ export default function App() {
           extraArgs: compilerSettings.extraArgs,
         }),
       });
-      const data = (await res.json()) as CompileResult;
+      let nextResult = (await res.json()) as CompileResult;
       if (compileSeqRef.current !== seq) return;
-      setCompileResult(data);
-      const hasBugDiagnostics = (data.diagnostics || []).some((d) => d.level === 'error');
-      if (!data.success || hasBugDiagnostics) {
+
+      // When running on the Rust/Tauri backend without local TeX Live / MiKTeX,
+      // upgrade the basic ASCII fallback PDF to the exact same rich Unicode +
+      // Persian RTL + math + table + figure vector PDF used by the web version.
+      if (shouldUpgradeToClientBuiltInPdf(nextResult)) {
+        try {
+          const targetSource = compileTargetFile?.content || mainFile?.content || '';
+          const built = await renderBuiltInPdfClientSide({
+            source: targetSource,
+            projectName: documentDisplayTitle,
+            mode: effectiveMode,
+            files: project.files,
+            mainFileName: compileTargetFile?.name || mainFile?.name || 'main.tex',
+          });
+          if (compileSeqRef.current !== seq) {
+            URL.revokeObjectURL(built.blobUrl);
+            return;
+          }
+          const prevBlobUrl = lastClientPdfBlobUrlRef.current;
+          lastClientPdfBlobUrlRef.current = built.blobUrl;
+          lastClientPdfBytesRef.current = built.bytes;
+          if (prevBlobUrl && prevBlobUrl !== built.blobUrl) {
+            window.setTimeout(() => URL.revokeObjectURL(prevBlobUrl), 2000);
+          }
+          nextResult = {
+            ...nextResult,
+            pdfUrl: built.blobUrl,
+            pageCount: built.pageCount,
+            distributionLabel: 'Built-in Typesetter',
+          };
+        } catch (upgradeErr) {
+          console.warn('Client built-in PDF upgrade skipped:', upgradeErr);
+          lastClientPdfBytesRef.current = null;
+        }
+      } else {
+        lastClientPdfBytesRef.current = null;
+      }
+
+      setCompileResult(nextResult);
+      const hasBugDiagnostics = (nextResult.diagnostics || []).some((d) => d.level === 'error');
+      if (!nextResult.success || hasBugDiagnostics) {
         setLogTab('bugs');
         setShowLog(true);
       }
@@ -1265,7 +1322,34 @@ Write your document here.
     setCompileRequestTick((t) => t + 1);
   };
 
-  const handleOpenExternalPreview = () => {
+  const handleOpenExternalPreview = async () => {
+    if (isTauriShellRuntime() && compileResult?.pdfUrl) {
+      try {
+        let pdfBase64: string | undefined;
+        if (lastClientPdfBytesRef.current && compileResult.pdfUrl === lastClientPdfBlobUrlRef.current) {
+          const bytes = lastClientPdfBytesRef.current;
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          pdfBase64 = btoa(binary);
+        }
+        const pdfFilename =
+          compileResult.generatedFiles?.find((f) => /\.pdf$/i.test(f.name))?.name || 'document.pdf';
+        const resp = await fetch('/api/pdf/open-external', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            compileId: compileResult.compileId,
+            filename: pdfFilename,
+            pdfBase64,
+          }),
+        });
+        if (resp.ok) return;
+      } catch {
+        // Fall through to in-app preview modal
+      }
+    }
     const url = `${window.location.origin}${window.location.pathname}?preview=external`;
     const win = window.open(url, 'texcellent_external_preview', 'width=900,height=1000');
     if (!win) {
@@ -1283,6 +1367,9 @@ Write your document here.
           onOpenExternal={() => {}}
           onRecompile={() => handleCompile()}
           onOpenLog={() => setShowLog(true)}
+          sourceContent={compileTargetFile?.content || mainFile?.content || ''}
+          projectFiles={project.files}
+          mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
           isExternalWindow
         />
       </div>
@@ -1926,6 +2013,9 @@ Write your document here.
                 }}
                 onInverseSync={handleInverseSync}
                 forwardSyncRequest={forwardSyncRequest}
+                sourceContent={compileTargetFile?.content || mainFile?.content || ''}
+                projectFiles={project.files}
+                mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
               />
             </section>
           )}
@@ -2042,6 +2132,9 @@ Write your document here.
                 }}
                 onInverseSync={handleInverseSync}
                 forwardSyncRequest={forwardSyncRequest}
+                sourceContent={compileTargetFile?.content || mainFile?.content || ''}
+                projectFiles={project.files}
+                mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
                 isExternalWindow
               />
             </div>

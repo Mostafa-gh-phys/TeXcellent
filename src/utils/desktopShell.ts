@@ -27,6 +27,24 @@ export function isDesktopShellRuntime(env?: {
   return hasTauri || hasElectron || /\b(?:Electron|Tauri)\b/i.test(ua);
 }
 
+export function isTauriShellRuntime(env?: {
+  userAgent?: string;
+  hasTauriInternals?: boolean;
+}): boolean {
+  const ua =
+    env?.userAgent !== undefined
+      ? env.userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  const hasTauri =
+    env?.hasTauriInternals !== undefined
+      ? env.hasTauriInternals
+      : typeof window !== 'undefined' &&
+        ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+  return hasTauri || /\bTauri\b/i.test(ua);
+}
+
 /**
  * Only browser tabs should block unload via `beforeunload.preventDefault()`.
  * Desktop shells auto-persist workspace state to localStorage on change/pagehide

@@ -144,10 +144,36 @@ await import(${JSON.stringify(resolvedWorkerUrl)});
 `;
 }
 
+export function needsPdfWorkerPolyfills(globalObj?: {
+  Uint8Array?: { prototype?: object; fromHex?: unknown };
+  Promise?: { withResolvers?: unknown };
+  URL?: { parse?: unknown };
+}): boolean {
+  const g = (globalObj ?? (globalThis as unknown)) as {
+    Uint8Array?: { prototype?: { toHex?: unknown }; fromHex?: unknown };
+    Promise?: { withResolvers?: unknown };
+    URL?: { parse?: unknown };
+  };
+  return (
+    typeof g.Uint8Array?.prototype?.toHex !== 'function' ||
+    typeof g.Uint8Array?.fromHex !== 'function' ||
+    typeof g.Promise?.withResolvers !== 'function' ||
+    typeof g.URL?.parse !== 'function'
+  );
+}
+
 let cachedBlobWorkerSrc: string | null = null;
 
 export function createPolyfilledWorkerSrc(rawWorkerUrl: string): string {
+  // Feature-detect BEFORE installing main-thread polyfills so modern WebKitGTK /
+  // WebView2 / Chromium load the direct same-origin worker URL (avoiding blob:
+  // module-worker dynamic import issues on Linux Tauri WebKitGTK).
+  const needsPolyfills = needsPdfWorkerPolyfills();
   installMainThreadPdfPolyfills();
+
+  if (!needsPolyfills) {
+    return rawWorkerUrl;
+  }
 
   if (cachedBlobWorkerSrc) return cachedBlobWorkerSrc;
 

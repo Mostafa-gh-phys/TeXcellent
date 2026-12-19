@@ -15,7 +15,7 @@ import {
   X,
   Loader2,
 } from 'lucide-react';
-import { CompileResult } from '../types/latex';
+import { CompileResult, ProjectFile } from '../types/latex';
 import { EditorTheme } from '../utils/themes';
 import { clampPageNumber, computeNextZoom } from '../utils/pdfSync';
 import {
@@ -23,6 +23,7 @@ import {
   PdfForwardSyncRequest,
   PdfJumpRequest,
 } from './PdfBinaryCanvasViewer';
+import { LatexTypesetViewer } from './LatexTypesetViewer';
 
 interface PdfPreviewPaneProps {
   compileResult: CompileResult | null;
@@ -35,6 +36,9 @@ interface PdfPreviewPaneProps {
   onInverseSync?: (clickedText: string, clickedWord?: string) => void;
   forwardSyncRequest?: PdfForwardSyncRequest | null;
   isExternalWindow?: boolean;
+  sourceContent?: string;
+  projectFiles?: ProjectFile[];
+  mainFileName?: string;
 }
 
 export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
@@ -48,10 +52,13 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   onInverseSync,
   forwardSyncRequest = null,
   isExternalWindow = false,
+  sourceContent = '',
+  projectFiles = [],
+  mainFileName = 'main.tex',
 }) => {
   const [zoom, setZoom] = useState(100);
   const [fitMode, setFitMode] = useState<'width' | 'page'>('width');
-  const [viewerEngine, setViewerEngine] = useState<'canvas' | 'native'>('canvas');
+  const [viewerEngine, setViewerEngine] = useState<'canvas' | 'typeset' | 'native'>('canvas');
 
   const [currentPage, setCurrentPage] = useState(1);
   const [pageCount, setPageCount] = useState(0);
@@ -159,7 +166,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             </div>
           )}
 
-          {/* Canvas vs Native Chromium PDFium Switch */}
+          {/* Canvas vs Typeset (KaTeX) vs Native PDF Viewer Switch */}
           <div
             role="group"
             aria-label="PDF viewer engine"
@@ -181,6 +188,19 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setViewerEngine('typeset')}
+              aria-pressed={viewerEngine === 'typeset'}
+              title="Crisp Vector KaTeX & BiDi Typeset View (always sharp at any zoom)"
+              className="px-1.5 py-0.5 text-[11px] font-semibold rounded transition-colors"
+              style={{
+                backgroundColor: viewerEngine === 'typeset' ? theme.ui.bg : 'transparent',
+                color: viewerEngine === 'typeset' ? theme.ui.text : theme.ui.textMuted,
+              }}
+            >
+              Typeset
+            </button>
+            <button
+              type="button"
               onClick={() => setViewerEngine('native')}
               aria-pressed={viewerEngine === 'native'}
               title="Native Browser / Chromium PDFium Viewer"
@@ -194,22 +214,24 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             </button>
           </div>
 
-          {viewerEngine === 'canvas' && (
+          {(viewerEngine === 'canvas' || viewerEngine === 'typeset') && (
             <>
-              <button
-                type="button"
-                aria-label="Toggle fit width or fit full page"
-                aria-pressed={fitMode === 'page'}
-                onClick={() => {
-                  setFitMode((m) => (m === 'width' ? 'page' : 'width'));
-                  setZoom(100);
-                }}
-                title={fitMode === 'width' ? 'Switch to Fit Full Page' : 'Switch to Fit Width'}
-                className="p-1 rounded hover:opacity-80 transition-opacity"
-                style={{ color: fitMode === 'page' ? theme.ui.accent : theme.ui.textMuted }}
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
+              {viewerEngine === 'canvas' && (
+                <button
+                  type="button"
+                  aria-label="Toggle fit width or fit full page"
+                  aria-pressed={fitMode === 'page'}
+                  onClick={() => {
+                    setFitMode((m) => (m === 'width' ? 'page' : 'width'));
+                    setZoom(100);
+                  }}
+                  title={fitMode === 'width' ? 'Switch to Fit Full Page' : 'Switch to Fit Width'}
+                  className="p-1 rounded hover:opacity-80 transition-opacity"
+                  style={{ color: fitMode === 'page' ? theme.ui.accent : theme.ui.textMuted }}
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Zoom out preview"
@@ -240,7 +262,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
-              {compileResult?.pdfUrl && (
+              {viewerEngine === 'canvas' && compileResult?.pdfUrl && (
                 <button
                   type="button"
                   aria-label="Find in PDF"
@@ -338,7 +360,16 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
       )}
 
       {/* Compiled PDF Output — stays mounted seamlessly during recompiles to prevent blinking */}
-      {compileResult?.pdfUrl ? (
+      {viewerEngine === 'typeset' ? (
+        <LatexTypesetViewer
+          source={sourceContent}
+          files={projectFiles}
+          mainFileName={mainFileName}
+          zoom={zoom}
+          theme={theme}
+          onInverseSync={onInverseSync}
+        />
+      ) : compileResult?.pdfUrl ? (
         viewerEngine === 'native' ? (
           <iframe
             key={compileResult.pdfUrl}
@@ -365,6 +396,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             onSearchMatchesChange={setFindMatchCount}
             onInverseSync={onInverseSync}
             onSwitchToNative={() => setViewerEngine('native')}
+            onSwitchToTypeset={() => setViewerEngine('typeset')}
           />
         )
       ) : isCompiling ? (
