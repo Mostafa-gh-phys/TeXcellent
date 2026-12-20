@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {
   buildPolyfilledWorkerSource,
+  createPolyfilledWorkerSrc,
   installMainThreadPdfPolyfills,
+  isLegacyPdfWorkerAsset,
   needsPdfWorkerPolyfills,
 } from './pdfWorkerSetup';
 
@@ -72,4 +74,10 @@ test('polyfill script produces working toHex and fromHex implementations', () =>
   const arr = new VmU8([16, 255]) as Uint8Array & { toHex: () => string };
   assert.equal(arr.toHex(), '10ff');
   assert.deepEqual(Array.from(VmU8.fromHex('10ff')), [16, 255]);
+});
+
+test('createPolyfilledWorkerSrc serves legacy pdf.worker assets directly without blob wrapper', () => {
+  const hashedWorker = '/assets/pdf.worker.min-B5Yc7dP4.mjs';
+  assert.equal(isLegacyPdfWorkerAsset(hashedWorker), true);
+  assert.equal(createPolyfilledWorkerSrc(hashedWorker), hashedWorker);
 });

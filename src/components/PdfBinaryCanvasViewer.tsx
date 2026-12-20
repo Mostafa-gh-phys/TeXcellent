@@ -9,6 +9,7 @@ import {
   computeAlignedCanvasMetrics,
   computeFitWidthScale,
   computeNextZoom,
+  isWebKitLinuxDesktop,
   normalizeSyncText,
 } from '../utils/pdfSync';
 
@@ -269,14 +270,18 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         if (renderSeqRef.current !== mySeq) return;
 
         const cssViewport = page.getViewport({ scale: displayScale });
+        const webkitLinux = isWebKitLinuxDesktop();
         const metrics = computeAlignedCanvasMetrics(
           cssViewport.width,
           cssViewport.height,
-          outputScale
+          outputScale,
+          webkitLinux
+            ? { maxDimension: 4096, maxPixels: 12_000_000, oversampleOnLowDpr: false }
+            : { maxDimension: 8192, maxPixels: 24_000_000, oversampleOnLowDpr: true }
         );
 
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d', { alpha: false });
+        const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
         if (!context) return;
 
         canvas.width = metrics.pixelWidth;
@@ -402,6 +407,9 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
             standardFontDataUrl: '/pdfjs/standard_fonts/',
             wasmUrl: '/pdfjs/wasm/',
             useSystemFonts: true,
+            isOffscreenCanvasSupported: false,
+            isImageDecoderSupported: false,
+            enableHWA: false,
             verbosity: pdfjsLib.VerbosityLevel.ERRORS,
           });
           pdfDoc = await loadingTask.promise;

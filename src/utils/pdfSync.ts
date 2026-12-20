@@ -273,13 +273,39 @@ export interface AlignedCanvasMetrics {
   cssHeight: number;
 }
 
+export interface CanvasScaleOptions {
+  maxDimension?: number;
+  maxPixels?: number;
+  oversampleOnLowDpr?: boolean;
+}
+
+export function isWebKitLinuxDesktop(
+  env?: { userAgent?: string; platform?: string }
+): boolean {
+  const ua = env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  const plat = env?.platform ?? (typeof navigator !== 'undefined' ? navigator.platform || '' : '');
+  return (
+    /Linux/i.test(`${plat} ${ua}`) &&
+    /AppleWebKit/i.test(ua) &&
+    !/Chrome|Chromium|Edg/i.test(ua)
+  );
+}
+
 export function computeOptimalDprScale(
   dpr: number,
   cssWidth: number,
   cssHeight: number,
-  maxDimension = 8192,
-  maxPixels = 24_000_000
+  maxDimensionOrOptions: number | CanvasScaleOptions = 8192,
+  maxPixelsArg = 24_000_000
 ): number {
+  const opts: CanvasScaleOptions =
+    typeof maxDimensionOrOptions === 'object'
+      ? maxDimensionOrOptions
+      : { maxDimension: maxDimensionOrOptions, maxPixels: maxPixelsArg };
+  const maxDimension = opts.maxDimension ?? 8192;
+  const maxPixels = opts.maxPixels ?? 24_000_000;
+  const oversampleOnLowDpr = opts.oversampleOnLowDpr ?? true;
+
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
@@ -289,16 +315,19 @@ export function computeOptimalDprScale(
   const fitsLimits = (s: number): boolean =>
     safeW * s <= maxDimension && safeH * s <= maxDimension && area * s * s <= maxPixels;
 
-  // Prefer exact 2× physical pixel supersampling (2.0 on 1×, 2.5 on 1.25×, 3.0 on 1.5×, 4.0 on 2×)
-  // so WebKitGTK, WebView2, and Chromium never blur strokes with fractional downsampling.
-  const doublePhysical = Number((safeDpr * 2).toFixed(2));
-  if (fitsLimits(doublePhysical)) {
-    return Math.max(1, doublePhysical);
+  if (oversampleOnLowDpr) {
+    // Prefer exact 2× physical pixel supersampling (2.0 on 1×, 2.5 on 1.25×, 3.0 on 1.5×, 4.0 on 2×)
+    // on Chromium/Skia renderers with Lanczos downsampling.
+    const doublePhysical = Number((safeDpr * 2).toFixed(2));
+    if (fitsLimits(doublePhysical)) {
+      return Math.max(1, doublePhysical);
+    }
   }
 
-  // If 2× physical exceeds canvas limits (e.g., high zoom on HiDPI), snap cleanly to 1:1 physical pixels.
-  const exactPhysical = Number(safeDpr.toFixed(2));
-  if (exactPhysical >= 1 && fitsLimits(exactPhysical)) {
+  // Exact 1:1 physical device pixel mapping prevents Cairo/WebKitGTK bilinear blur
+  // when 2x backing canvases are downsampled on 1x displays and avoids >4096px GPU limits.
+  const exactPhysical = Math.max(1, Number(safeDpr.toFixed(2)));
+  if (fitsLimits(exactPhysical)) {
     return exactPhysical;
   }
 
@@ -317,12 +346,18 @@ export function computeAlignedCanvasMetrics(
   viewportWidth: number,
   viewportHeight: number,
   dpr: number,
-  maxDimension = 8192,
-  maxPixels = 24_000_000
+  maxDimensionOrOptions: number | CanvasScaleOptions = 8192,
+  maxPixelsArg = 24_000_000
 ): AlignedCanvasMetrics {
   const safeW = Math.max(1, viewportWidth);
   const safeH = Math.max(1, viewportHeight);
-  const backingScale = computeOptimalDprScale(dpr, safeW, safeH, maxDimension, maxPixels);
+  const backingScale = computeOptimalDprScale(
+    dpr,
+    safeW,
+    safeH,
+    maxDimensionOrOptions,
+    maxPixelsArg
+  );
   const pixelWidth = Math.max(1, Math.round(safeW * backingScale));
   const pixelHeight = Math.max(1, Math.round(safeH * backingScale));
   return {

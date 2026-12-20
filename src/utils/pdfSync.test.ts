@@ -10,6 +10,7 @@ import {
   findForwardSyncTarget,
   findSearchExcerptForSourceLine,
   findSourceLineForPdfText,
+  isWebKitLinuxDesktop,
   stripLatexMarkup,
 } from './pdfSync';
 
@@ -126,4 +127,33 @@ test('clampPageNumber, computeNextZoom, computeFitWidthScale, and computeOptimal
   assert.equal(aligned.pixelHeight, Math.round(841.89 * 3));
   assert.ok(Math.abs(aligned.cssWidth * aligned.backingScale - aligned.pixelWidth) < 1e-6);
   assert.ok(Math.abs(aligned.cssHeight * aligned.backingScale - aligned.pixelHeight) < 1e-6);
+
+  // WebKitGTK Linux detection & exact 1:1 physical DPR / 4096px texture cap
+  assert.equal(
+    isWebKitLinuxDesktop({
+      userAgent: 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+      platform: 'Linux x86_64',
+    }),
+    true
+  );
+  assert.equal(
+    isWebKitLinuxDesktop({
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36',
+      platform: 'Linux x86_64',
+    }),
+    false
+  );
+  const webkit1x = computeAlignedCanvasMetrics(600, 840, 1, {
+    maxDimension: 4096,
+    maxPixels: 12_000_000,
+    oversampleOnLowDpr: false,
+  });
+  assert.equal(webkit1x.backingScale, 1);
+  assert.equal(webkit1x.pixelWidth, 600);
+  const webkit2xZoomed = computeAlignedCanvasMetrics(1600, 2260, 2, {
+    maxDimension: 4096,
+    maxPixels: 12_000_000,
+    oversampleOnLowDpr: false,
+  });
+  assert.ok(webkit2xZoomed.pixelHeight <= 4096);
 });

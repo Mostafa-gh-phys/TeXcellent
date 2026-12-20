@@ -162,16 +162,24 @@ export function needsPdfWorkerPolyfills(globalObj?: {
   );
 }
 
+export function isLegacyPdfWorkerAsset(rawWorkerUrl: string): boolean {
+  return /pdf\.worker(?:\.min)?(?:-[\w.-]+)?\.mjs(?:[?#]|$)/i.test(rawWorkerUrl);
+}
+
 let cachedBlobWorkerSrc: string | null = null;
 
-export function createPolyfilledWorkerSrc(rawWorkerUrl: string): string {
-  // Feature-detect BEFORE installing main-thread polyfills so modern WebKitGTK /
-  // WebView2 / Chromium load the direct same-origin worker URL (avoiding blob:
-  // module-worker dynamic import issues on Linux Tauri WebKitGTK).
+export function createPolyfilledWorkerSrc(
+  rawWorkerUrl: string,
+  options?: { forceBlobWrapper?: boolean }
+): string {
   const needsPolyfills = needsPdfWorkerPolyfills();
   installMainThreadPdfPolyfills();
 
-  if (!needsPolyfills) {
+  // pdfjs-dist/legacy/build/pdf.worker.min.mjs already bundles core-js polyfills
+  // (toHex, fromHex, Promise.withResolvers, URL.parse, Map.getOrInsertComputed).
+  // Serving it directly over same-origin HTTP avoids WebKitGTK Linux blob: module-worker
+  // dynamic import restrictions while keeping main-thread polyfills installed.
+  if (!needsPolyfills || (!options?.forceBlobWrapper && isLegacyPdfWorkerAsset(rawWorkerUrl))) {
     return rawWorkerUrl;
   }
 
