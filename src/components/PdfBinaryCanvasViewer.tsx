@@ -28,6 +28,7 @@ export interface PdfForwardSyncRequest {
 
 interface PdfBinaryCanvasViewerProps {
   pdfUrl: string;
+  pdfData?: Uint8Array | null;
   zoom: number;
   fitMode?: 'width' | 'page';
   theme: EditorTheme;
@@ -40,7 +41,6 @@ interface PdfBinaryCanvasViewerProps {
   onSearchMatchesChange?: (matchCount: number) => void;
   onInverseSync?: (clickedText: string, clickedWord?: string) => void;
   onSwitchToNative?: () => void;
-  onSwitchToTypeset?: () => void;
 }
 
 interface PageEntry {
@@ -55,6 +55,7 @@ interface PageEntry {
 
 export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
   pdfUrl,
+  pdfData = null,
   zoom,
   fitMode = 'width',
   theme,
@@ -67,7 +68,6 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
   onSearchMatchesChange,
   onInverseSync,
   onSwitchToNative,
-  onSwitchToTypeset,
 }) => {
   const outerWrapperRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -75,6 +75,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
 
   const loadedDocRef = useRef<{
     url: string;
+    dataRef: Uint8Array | null;
     loadingTask: pdfjsLib.PDFDocumentLoadingTask;
     doc: pdfjsLib.PDFDocumentProxy;
   } | null>(null);
@@ -273,20 +274,15 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
           cssViewport.height,
           outputScale
         );
-        const renderViewport = page.getViewport({
-          scale: displayScale * metrics.backingScale,
-        });
 
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d', { alpha: false });
         if (!context) return;
 
-        canvas.width = Math.max(1, Math.round(renderViewport.width));
-        canvas.height = Math.max(1, Math.round(renderViewport.height));
-        const exactCssWidth = canvas.width / metrics.backingScale;
-        const exactCssHeight = canvas.height / metrics.backingScale;
-        canvas.style.width = `${exactCssWidth}px`;
-        canvas.style.height = `${exactCssHeight}px`;
+        canvas.width = metrics.pixelWidth;
+        canvas.height = metrics.pixelHeight;
+        canvas.style.width = `${metrics.cssWidth}px`;
+        canvas.style.height = `${metrics.cssHeight}px`;
         canvas.dataset.supersample = metrics.backingScale.toFixed(2);
         canvas.dataset.dpr = outputScale.toFixed(2);
         canvas.dataset.backingPx = `${canvas.width}x${canvas.height}`;
@@ -294,10 +290,21 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         canvas.className = 'block';
         canvas.setAttribute('aria-label', `PDF page ${entry.pageNum}`);
 
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+
+        const exactCssWidth = metrics.cssWidth;
+        const exactCssHeight = metrics.cssHeight;
+        const transform =
+          metrics.backingScale !== 1
+            ? [metrics.backingScale, 0, 0, metrics.backingScale, 0, 0]
+            : undefined;
+
         const renderTask = page.render({
           canvasContext: context,
           canvas,
-          viewport: renderViewport,
+          viewport: cssViewport,
+          transform,
           intent: 'display',
           background: 'rgb(255, 255, 255)',
         });
@@ -360,7 +367,11 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
       try {
         let pdfDoc: pdfjsLib.PDFDocumentProxy;
 
-        if (loadedDocRef.current && loadedDocRef.current.url === pdfUrl) {
+        if (
+          loadedDocRef.current &&
+          loadedDocRef.current.url === pdfUrl &&
+          loadedDocRef.current.dataRef === pdfData
+        ) {
           pdfDoc = loadedDocRef.current.doc;
         } else {
           if (loadedDocRef.current) {
@@ -370,15 +381,22 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
             if (renderSeqRef.current !== mySeq) return;
           }
 
-          const res = await fetch(pdfUrl, { cache: 'no-store' });
-          if (!res.ok) {
-            throw new Error(`PDF fetch failed (HTTP ${res.status})`);
+          let pdfBytes: Uint8Array;
+          if (pdfData && pdfData.byteLength > 0) {
+            // Clone so PDF.js worker transfer never detaches the caller's cached buffer
+            pdfBytes = pdfData.slice();
+          } else {
+            const res = await fetch(pdfUrl, { cache: 'no-store' });
+            if (!res.ok) {
+              throw new Error(`PDF fetch failed (HTTP ${res.status})`);
+            }
+            const bytes = await res.arrayBuffer();
+            if (renderSeqRef.current !== mySeq) return;
+            pdfBytes = new Uint8Array(bytes);
           }
-          const bytes = await res.arrayBuffer();
-          if (renderSeqRef.current !== mySeq) return;
 
           const loadingTask = pdfjsLib.getDocument({
-            data: new Uint8Array(bytes),
+            data: pdfBytes,
             cMapUrl: '/pdfjs/cmaps/',
             cMapPacked: true,
             standardFontDataUrl: '/pdfjs/standard_fonts/',
@@ -391,7 +409,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
             await loadingTask.destroy().catch(() => {});
             return;
           }
-          loadedDocRef.current = { url: pdfUrl, loadingTask, doc: pdfDoc };
+          loadedDocRef.current = { url: pdfUrl, dataRef: pdfData, loadingTask, doc: pdfDoc };
         }
 
         if (renderSeqRef.current !== mySeq) return;
@@ -561,7 +579,7 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
         }
       }
     };
-  }, [pdfUrl, zoom, fitMode, paneMetrics.width, paneMetrics.height, devicePixelRatio]);
+  }, [pdfUrl, pdfData, zoom, fitMode, paneMetrics.width, paneMetrics.height, devicePixelRatio]);
 
   // Jump to requested page number
   useEffect(() => {
@@ -818,16 +836,6 @@ export const PdfBinaryCanvasViewer: React.FC<PdfBinaryCanvasViewerProps> = ({
               <span>{error}</span>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {onSwitchToTypeset && (
-                <button
-                  type="button"
-                  onClick={onSwitchToTypeset}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-red-300 bg-white text-red-900 font-semibold hover:bg-red-100"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  Use Typeset (KaTeX) View
-                </button>
-              )}
               {onSwitchToNative && (
                 <button
                   type="button"

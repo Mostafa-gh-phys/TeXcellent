@@ -83,6 +83,36 @@ impl AppState {
         self.inner.lock().ok()?.pdfs.get(compile_id).cloned()
     }
 
+    pub fn replace_pdf_and_artifact(&self, compile_id: &str, buffer: Vec<u8>) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        let filename = match guard.pdfs.get_mut(compile_id) {
+            Some(entry) => {
+                entry.buffer = buffer.clone();
+                entry.created_at = Instant::now();
+                entry.filename.clone()
+            }
+            None => return false,
+        };
+        if let Some(bag) = guard.artifacts.get_mut(compile_id) {
+            bag.created_at = Instant::now();
+            if let Some(file_entry) = bag.files.get_mut(&filename) {
+                file_entry.buffer = buffer;
+            } else {
+                bag.order.push(filename.clone());
+                bag.files.insert(
+                    filename,
+                    CachedArtifactFile {
+                        buffer,
+                        mime_type: "application/pdf".to_string(),
+                    },
+                );
+            }
+        }
+        true
+    }
+
     pub fn store_artifacts(
         &self,
         compile_id: String,

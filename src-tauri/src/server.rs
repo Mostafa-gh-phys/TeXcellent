@@ -1,8 +1,8 @@
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -34,7 +34,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/compiler/test", post(compiler_test))
         .route("/api/compile", post(compile_latex))
         .route("/api/pdf/open-external", post(open_pdf_external))
-        .route("/api/pdf/:id", get(get_compiled_pdf))
+        .route("/api/pdf/:id", get(get_compiled_pdf).put(put_compiled_pdf))
         .route("/api/fonts/:name", get(get_system_font))
         .route("/api/compile/:id/artifact/:name", get(get_compiled_artifact))
         .route("/api/compile/:id/bundle", get(get_compiled_bundle))
@@ -430,7 +430,8 @@ async fn compile_latex(
                     let _ = std::fs::create_dir_all(parent);
                 }
                 if let Some(b64) = &f.binary_base64 {
-                    if let Ok(raw_bytes) = BASE64.decode(b64) {
+                    let (_, clean_b64) = strip_data_url_prefix(b64, "");
+                    if let Ok(raw_bytes) = BASE64.decode(clean_b64.trim()) {
                         let _ = std::fs::write(&target, raw_bytes);
                         continue;
                     }
@@ -458,6 +459,31 @@ async fn compile_latex(
                 &combined_tex
             };
             let args = build_compiler_cli_args(&effective_mode, &main_base_name, &opts, hint);
+            let custom_out_dir = args
+                .iter()
+                .find_map(|a| a.strip_prefix("-output-directory="))
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    let p = Path::new(s.trim());
+                    if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        compile_cwd.join(p)
+                    }
+                });
+            if let Some(ref out_dir) = custom_out_dir {
+                let _ = std::fs::create_dir_all(out_dir);
+            }
+            let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+            if let Some(ref out_dir) = custom_out_dir {
+                candidate_dirs.push(out_dir.clone());
+            }
+            if !candidate_dirs.iter().any(|d| d == &compile_cwd) {
+                candidate_dirs.push(compile_cwd.clone());
+            }
+            if !candidate_dirs.iter().any(|d| d == root) {
+                candidate_dirs.push(root.to_path_buf());
+            }
             let bib_tool = resolve_bibliography_tool(hint, &files, &opts.bibliography_tool);
             let pass_count = resolve_pass_count(&effective_mode, &opts.compile_passes, hint, &bib_tool);
 
@@ -494,7 +520,7 @@ async fn compile_latex(
             };
 
             let mut last_pass_ok = run_cmd(&cmd_path, &args, &format!("{effective_mode} (pass 1)"));
-            let has_pdf = || compile_cwd.join(&pdf_name).is_file() || root.join(&pdf_name).is_file();
+            let has_pdf = || candidate_dirs.iter().any(|d| d.join(&pdf_name).is_file());
             let produced_after_pass1 = last_pass_ok || has_pdf();
 
             if produced_after_pass1 && bib_tool != "none" && effective_mode != "latexmk" {
@@ -511,7 +537,8 @@ async fn compile_latex(
             }
 
             if last_pass_ok && effective_mode == "latex" && opts.output_format == "pdf" {
-                let dvi_path = compile_cwd.join(format!("{job_base}.dvi"));
+                let dvi_base = custom_out_dir.as_deref().unwrap_or(&compile_cwd);
+                let dvi_path = dvi_base.join(format!("{job_base}.dvi"));
                 if dvi_path.is_file() {
                     if let Some(dvipdf) = detected.binaries.get("dvipdfmx").and_then(|v| v.as_ref()) {
                         run_cmd(
@@ -529,7 +556,7 @@ async fn compile_latex(
             .unwrap();
             let mut entries: Vec<(String, Vec<u8>, String)> = Vec::new();
             let mut seen = HashSet::new();
-            for dir in [&compile_cwd, root] {
+            for dir in &candidate_dirs {
                 if let Ok(rd) = std::fs::read_dir(dir) {
                     for entry in rd.flatten() {
                         let p = entry.path();
@@ -549,8 +576,9 @@ async fn compile_latex(
                 }
             }
 
-            let dot_log = std::fs::read_to_string(compile_cwd.join(format!("{job_base}.log")))
-                .or_else(|_| std::fs::read_to_string(root.join(format!("{job_base}.log"))))
+            let dot_log = candidate_dirs
+                .iter()
+                .find_map(|d| std::fs::read_to_string(d.join(format!("{job_base}.log"))).ok())
                 .unwrap_or_default();
             if !dot_log.is_empty() {
                 let tail: String = dot_log
@@ -586,9 +614,9 @@ async fn compile_latex(
                 ));
             }
             let summaries = build_generated_file_summaries(&compile_id, &entries);
-            let pdf_bytes = std::fs::read(compile_cwd.join(&pdf_name))
-                .or_else(|_| std::fs::read(root.join(&pdf_name)))
-                .ok();
+            let pdf_bytes = candidate_dirs
+                .iter()
+                .find_map(|d| std::fs::read(d.join(&pdf_name)).ok());
             let duration_ms = started.elapsed().as_millis() as u64;
 
             if let Some(pdf_vec) = pdf_bytes {
@@ -725,6 +753,34 @@ async fn get_compiled_pdf(
             "Compiled PDF expired or not found. Please recompile.",
         )
             .into_response(),
+    }
+}
+
+async fn put_compiled_pdf(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if body.len() < 16 || !body.starts_with(b"%PDF-") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid PDF payload." })),
+        )
+            .into_response();
+    }
+    if state.replace_pdf_and_artifact(&id, body.to_vec()) {
+        Json(json!({
+            "success": true,
+            "pdfUrl": format!("/api/pdf/{id}"),
+            "sizeBytes": body.len()
+        }))
+        .into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Compiled PDF entry not found." })),
+        )
+            .into_response()
     }
 }
 
@@ -2026,6 +2082,7 @@ async fn serve_static(State(state): State<AppState>, uri: Uri) -> impl IntoRespo
 
     let is_asset_path = rel.starts_with("pdfjs/")
         || rel.starts_with("assets/")
+        || rel.starts_with("fonts/")
         || Path::new(rel).extension().is_some();
 
     let file_to_serve = if candidate.is_file() {

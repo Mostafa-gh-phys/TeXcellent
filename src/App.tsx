@@ -66,6 +66,7 @@ import {
   renderBuiltInPdfClientSide,
   shouldUpgradeToClientBuiltInPdf,
 } from './utils/builtinPdfRenderer';
+import { inlineProjectInputs, validateLatexBuild } from './utils/latexParser';
 import { LatexCodeEditor } from './components/LatexCodeEditor';
 import { PdfPreviewPane } from './components/PdfPreviewPane';
 import type { PdfForwardSyncRequest } from './components/PdfBinaryCanvasViewer';
@@ -261,6 +262,7 @@ export default function App() {
   const compileSeqRef = useRef(0);
   const lastClientPdfBlobUrlRef = useRef<string | null>(null);
   const lastClientPdfBytesRef = useRef<Uint8Array | null>(null);
+  const [clientPdfBytes, setClientPdfBytes] = useState<Uint8Array | null>(null);
 
   useEffect(() => {
     return () => {
@@ -496,10 +498,13 @@ export default function App() {
 
       // When running on the Rust/Tauri backend without local TeX Live / MiKTeX,
       // upgrade the basic ASCII fallback PDF to the exact same rich Unicode +
-      // Persian RTL + math + table + figure vector PDF used by the web version.
+      // Persian RTL + math + booktabs table + figure vector PDF used by the web version,
+      // sync it back to Rust's /api/pdf/:id cache, and run full source diagnostics.
       if (shouldUpgradeToClientBuiltInPdf(nextResult)) {
         try {
           const targetSource = compileTargetFile?.content || mainFile?.content || '';
+          const inlinedSource = inlineProjectInputs(targetSource, project.files);
+          const clientDiagnostics = validateLatexBuild(inlinedSource, effectiveMode);
           const built = await renderBuiltInPdfClientSide({
             source: targetSource,
             projectName: documentDisplayTitle,
@@ -511,24 +516,58 @@ export default function App() {
             URL.revokeObjectURL(built.blobUrl);
             return;
           }
-          const prevBlobUrl = lastClientPdfBlobUrlRef.current;
-          lastClientPdfBlobUrlRef.current = built.blobUrl;
-          lastClientPdfBytesRef.current = built.bytes;
-          if (prevBlobUrl && prevBlobUrl !== built.blobUrl) {
-            window.setTimeout(() => URL.revokeObjectURL(prevBlobUrl), 2000);
+
+          let syncedPdfUrl = '';
+          if (nextResult.compileId) {
+            try {
+              const syncResp = await fetch(`/api/pdf/${encodeURIComponent(nextResult.compileId)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/pdf' },
+                body: built.bytes.slice(),
+              });
+              if (syncResp.ok) {
+                syncedPdfUrl = `/api/pdf/${nextResult.compileId}`;
+              }
+            } catch {
+              // Fall back to local blob URL when running against an older backend
+            }
           }
+
+          if (syncedPdfUrl) {
+            URL.revokeObjectURL(built.blobUrl);
+            const prevBlobUrl = lastClientPdfBlobUrlRef.current;
+            lastClientPdfBlobUrlRef.current = null;
+            if (prevBlobUrl) {
+              window.setTimeout(() => URL.revokeObjectURL(prevBlobUrl), 2000);
+            }
+          } else {
+            const prevBlobUrl = lastClientPdfBlobUrlRef.current;
+            lastClientPdfBlobUrlRef.current = built.blobUrl;
+            if (prevBlobUrl && prevBlobUrl !== built.blobUrl) {
+              window.setTimeout(() => URL.revokeObjectURL(prevBlobUrl), 2000);
+            }
+          }
+
+          lastClientPdfBytesRef.current = built.bytes;
+          setClientPdfBytes(built.bytes);
+          const hasClientError = clientDiagnostics.some((d) => d.level === 'error');
           nextResult = {
             ...nextResult,
-            pdfUrl: built.blobUrl,
+            success: !hasClientError,
+            pdfUrl: syncedPdfUrl || built.blobUrl,
             pageCount: built.pageCount,
             distributionLabel: 'Built-in Typesetter',
+            diagnostics:
+              clientDiagnostics.length > 0 ? clientDiagnostics : nextResult.diagnostics,
           };
         } catch (upgradeErr) {
           console.warn('Client built-in PDF upgrade skipped:', upgradeErr);
           lastClientPdfBytesRef.current = null;
+          setClientPdfBytes(null);
         }
       } else {
         lastClientPdfBytesRef.current = null;
+        setClientPdfBytes(null);
       }
 
       setCompileResult(nextResult);
@@ -1362,14 +1401,12 @@ Write your document here.
       <div className="h-screen w-screen overflow-hidden" style={{ backgroundColor: theme.ui.bg }}>
         <PdfPreviewPane
           compileResult={compileResult}
+          pdfData={clientPdfBytes}
           isCompiling={isCompiling}
           theme={theme}
           onOpenExternal={() => {}}
           onRecompile={() => handleCompile()}
           onOpenLog={() => setShowLog(true)}
-          sourceContent={compileTargetFile?.content || mainFile?.content || ''}
-          projectFiles={project.files}
-          mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
           isExternalWindow
         />
       </div>
@@ -2002,6 +2039,7 @@ Write your document here.
             >
               <PdfPreviewPane
                 compileResult={compileResult}
+                pdfData={clientPdfBytes}
                 isCompiling={isCompiling}
                 theme={theme}
                 onOpenExternal={handleOpenExternalPreview}
@@ -2013,9 +2051,6 @@ Write your document here.
                 }}
                 onInverseSync={handleInverseSync}
                 forwardSyncRequest={forwardSyncRequest}
-                sourceContent={compileTargetFile?.content || mainFile?.content || ''}
-                projectFiles={project.files}
-                mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
               />
             </section>
           )}
@@ -2121,6 +2156,7 @@ Write your document here.
             <div className="flex-1 min-h-0">
               <PdfPreviewPane
                 compileResult={compileResult}
+                pdfData={clientPdfBytes}
                 isCompiling={isCompiling}
                 theme={theme}
                 onOpenExternal={() => {}}
@@ -2132,9 +2168,6 @@ Write your document here.
                 }}
                 onInverseSync={handleInverseSync}
                 forwardSyncRequest={forwardSyncRequest}
-                sourceContent={compileTargetFile?.content || mainFile?.content || ''}
-                projectFiles={project.files}
-                mainFileName={compileTargetFile?.name || mainFile?.name || 'main.tex'}
                 isExternalWindow
               />
             </div>

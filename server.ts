@@ -13,6 +13,7 @@ import { PDFDocument, PDFFont, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { inlineProjectInputs, parseLatexDocument, validateLatexBuild } from './src/utils/latexParser.ts';
 import { latexMathToUnicode, splitBidiRunsForFontkit } from './src/utils/pdfTextShaper.ts';
+import { buildBuiltInPdfBytes } from './src/utils/builtinPdfRenderer.ts';
 import {
   generateSyntheticAuxContent,
   getArtifactMimeType,
@@ -367,442 +368,61 @@ async function buildPdfBinaryFromLatex(
     files?: ProjectFile[];
   }
 ): Promise<{ buffer: Buffer; pageCount: number }> {
-  const parsed = parseLatexDocument(source);
-  const pdfDoc = await PDFDocument.create();
-  pdfDoc.registerFontkit(fontkit);
-
-  pdfDoc.setTitle((parsed.title || meta.projectName || 'TeXcellent Document').slice(0, 120));
-  pdfDoc.setAuthor((parsed.author || 'TeXcellent').slice(0, 120));
-  pdfDoc.setCreator(`TeXcellent (${meta.distribution} ${meta.edition} / ${meta.mode})`);
-
-  const latinRegularBytes = await readFirstExistingFont([
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-    '/System/Library/Fonts/Supplemental/Arial.ttf',
-    'C:\\Windows\\Fonts\\arial.ttf',
+  const bundledFontsDir = path.join(process.cwd(), 'public', 'fonts');
+  const [latinRegular, latinBold, mono, arabicRegular, arabicBold] = await Promise.all([
+    readFirstExistingFont([
+      path.join(bundledFontsDir, 'DejaVuSans.ttf'),
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+      '/System/Library/Fonts/Supplemental/Arial.ttf',
+      'C:\\Windows\\Fonts\\arial.ttf',
+    ]),
+    readFirstExistingFont([
+      path.join(bundledFontsDir, 'DejaVuSans-Bold.ttf'),
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+      '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+      'C:\\Windows\\Fonts\\arialbd.ttf',
+    ]),
+    readFirstExistingFont([
+      path.join(bundledFontsDir, 'DejaVuSansMono.ttf'),
+      '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
+    ]),
+    readFirstExistingFont([
+      path.join(bundledFontsDir, 'NotoSansArabic-Regular.ttf'),
+      '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
+      '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    ]),
+    readFirstExistingFont([
+      path.join(bundledFontsDir, 'NotoSansArabic-Bold.ttf'),
+      '/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf',
+      '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    ]),
   ]);
-  const latinBoldBytes = await readFirstExistingFont([
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-    '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-    '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
-    'C:\\Windows\\Fonts\\arialbd.ttf',
-  ]);
-  const monoBytes = await readFirstExistingFont([
-    '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
-    '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
-  ]);
-  const arabicRegularBytes = await readFirstExistingFont([
-    '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
-    '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-  ]);
-  const arabicBoldBytes = await readFirstExistingFont([
-    '/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf',
-    '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-  ]);
 
-  const hasUnicodeFont = Boolean(latinRegularBytes);
-  const fontRegular: PDFFont = latinRegularBytes
-    ? await pdfDoc.embedFont(latinRegularBytes)
-    : await pdfDoc.embedFont(StandardFonts.TimesRoman);
-  const fontBold: PDFFont = latinBoldBytes
-    ? await pdfDoc.embedFont(latinBoldBytes)
-    : hasUnicodeFont
-      ? fontRegular
-      : await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
-  const fontMono: PDFFont = monoBytes
-    ? await pdfDoc.embedFont(monoBytes)
-    : hasUnicodeFont
-      ? fontRegular
-      : await pdfDoc.embedFont(StandardFonts.Courier);
-  const fontRtlRegular: PDFFont = arabicRegularBytes
-    ? await pdfDoc.embedFont(arabicRegularBytes)
-    : fontRegular;
-  const fontRtlBold: PDFFont = arabicBoldBytes
-    ? await pdfDoc.embedFont(arabicBoldBytes)
-    : fontRtlRegular;
+  const { bytes, pageCount } = await buildBuiltInPdfBytes({
+    source,
+    projectName: meta.projectName,
+    creatorLabel: `TeXcellent (${meta.distribution} ${meta.edition} / ${meta.mode})`,
+    files: meta.files || [],
+    fonts: {
+      latinRegular,
+      latinBold,
+      mono,
+      arabicRegular,
+      arabicBold,
+    },
+  });
 
-  const PAGE_W = 595.28; // A4 width
-  const PAGE_H = 841.89; // A4 height
-  const MARGIN = 54;
-  const MAX_WIDTH = PAGE_W - MARGIN * 2;
-
-  let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
-  let y = PAGE_H - MARGIN;
-
-  const ensureSpace = (needed: number) => {
-    if (y - needed < MARGIN) {
-      page = pdfDoc.addPage([PAGE_W, PAGE_H]);
-      y = PAGE_H - MARGIN;
-    }
-  };
-
-  const prepareRuns = (
-    raw: string,
-    bold: boolean,
-    rtlHint: boolean,
-    mono: boolean
-  ): { runs: Array<{ text: string; font: PDFFont }>; isRtl: boolean } => {
-    const clean = latexMathToUnicode(raw);
-    if (mono) {
-      return {
-        runs: [{ text: hasUnicodeFont ? clean : toWinAnsiSafe(clean), font: fontMono }],
-        isRtl: false,
-      };
-    }
-    const hasRtl = RTL_CHAR_RE.test(clean);
-    if (!hasUnicodeFont) {
-      return {
-        runs: [{ text: toWinAnsiSafe(clean), font: bold ? fontBold : fontRegular }],
-        isRtl: false,
-      };
-    }
-    if (hasRtl) {
-      const bidiRuns = splitBidiRunsForFontkit(clean, rtlHint || hasRtl);
-      return {
-        runs: bidiRuns.map((r) => ({
-          text: r.text,
-          font: r.isRtl
-            ? bold
-              ? fontRtlBold
-              : fontRtlRegular
-            : bold
-              ? fontBold
-              : fontRegular,
-        })),
-        isRtl: rtlHint || hasRtl,
-      };
-    }
-    return {
-      runs: [{ text: clean, font: bold ? fontBold : fontRegular }],
-      isRtl: false,
-    };
-  };
-
-  const measurePreparedRuns = (
-    runs: Array<{ text: string; font: PDFFont }>,
-    size: number
-  ): number => {
-    let total = 0;
-    for (const run of runs) {
-      try {
-        total += run.font.widthOfTextAtSize(run.text, size);
-      } catch {
-        total += fontRegular.widthOfTextAtSize(toWinAnsiSafe(run.text), size);
-      }
-    }
-    return total;
-  };
-
-  const drawTextParagraph = (
-    raw: string,
-    opts: {
-      size?: number;
-      bold?: boolean;
-      mono?: boolean;
-      rtl?: boolean;
-      align?: 'auto' | 'center';
-      indent?: number;
-      color?: ReturnType<typeof rgb>;
-      lineHeight?: number;
-    } = {}
-  ) => {
-    const size = opts.size ?? 10.5;
-    const bold = opts.bold ?? false;
-    const mono = opts.mono ?? false;
-    const indent = opts.indent ?? 0;
-    const color = opts.color ?? rgb(0.12, 0.14, 0.17);
-    const lineHeight = opts.lineHeight ?? Math.round(size * 1.48);
-    const rtlHint = opts.rtl ?? RTL_CHAR_RE.test(raw);
-    const clean = latexMathToUnicode(raw);
-
-    const measureLogical = (sample: string) => {
-      try {
-        const prepared = prepareRuns(sample, bold, rtlHint, mono);
-        return measurePreparedRuns(prepared.runs, size);
-      } catch {
-        return sample.length * size * 0.52;
-      }
-    };
-
-    const lines = wrapTextByWidth(clean, Math.max(120, MAX_WIDTH - indent), size, measureLogical);
-    for (const line of lines) {
-      ensureSpace(lineHeight + 2);
-      const prepared = prepareRuns(line, bold, rtlHint, mono);
-      const totalWidth = measurePreparedRuns(prepared.runs, size);
-
-      let cursorX =
-        opts.align === 'center'
-          ? Math.max(MARGIN, (PAGE_W - totalWidth) / 2)
-          : prepared.isRtl
-            ? Math.max(MARGIN, PAGE_W - MARGIN - indent - totalWidth)
-            : MARGIN + indent;
-
-      for (const run of prepared.runs) {
-        let drawText = run.text;
-        let drawFont = run.font;
-        let runWidth = 0;
-        try {
-          runWidth = drawFont.widthOfTextAtSize(drawText, size);
-        } catch {
-          drawText = toWinAnsiSafe(run.text);
-          drawFont = fontRegular;
-          runWidth = drawFont.widthOfTextAtSize(drawText, size);
-        }
-        page.drawText(drawText, {
-          x: cursorX,
-          y,
-          size,
-          font: drawFont,
-          color,
-        });
-        cursorX += runWidth;
-      }
-      y -= lineHeight;
-    }
-  };
-
-  if (parsed.hasMaketitle && parsed.title) {
-    drawTextParagraph(parsed.title, {
-      size: 16,
-      bold: true,
-      align: 'center',
-      rtl: parsed.isRtlDocument,
-      color: rgb(0.06, 0.08, 0.11),
-      lineHeight: 22,
-    });
-    y -= 4;
-    if (parsed.author) {
-      drawTextParagraph(parsed.author.replace(/\\and\b/g, ' & '), {
-        size: 11,
-        align: 'center',
-        rtl: RTL_CHAR_RE.test(parsed.author),
-        color: rgb(0.28, 0.31, 0.36),
-        lineHeight: 16,
-      });
-    }
-    if (parsed.date) {
-      drawTextParagraph(parsed.date, {
-        size: 9.5,
-        align: 'center',
-        rtl: RTL_CHAR_RE.test(parsed.date),
-        color: rgb(0.42, 0.45, 0.5),
-        lineHeight: 14,
-      });
-    }
-    y -= 6;
-    page.drawLine({
-      start: { x: MARGIN, y },
-      end: { x: PAGE_W - MARGIN, y },
-      thickness: 0.75,
-      color: rgb(0.82, 0.84, 0.88),
-    });
-    y -= 18;
-  }
-
-  for (const block of parsed.blocks) {
-    if (block.type === 'divider') {
-      page = pdfDoc.addPage([PAGE_W, PAGE_H]);
-      y = PAGE_H - MARGIN;
-      continue;
-    }
-    if (block.type === 'section' || block.type === 'subsection' || block.type === 'subsubsection') {
-      ensureSpace(32);
-      const prefix = block.number ? `${block.number}  ` : '';
-      const size = block.type === 'section' ? 13.5 : block.type === 'subsection' ? 11.5 : 10.5;
-      y -= 6;
-      drawTextParagraph(`${prefix}${block.title || ''}`.trim(), {
-        size,
-        bold: true,
-        rtl: Boolean(block.rtl),
-        color: rgb(0.07, 0.09, 0.12),
-        lineHeight: size + 7,
-      });
-      y -= 4;
-      continue;
-    }
-    if (block.type === 'display-math' && block.math) {
-      ensureSpace(28);
-      drawTextParagraph(block.math, {
-        size: 10.5,
-        align: 'center',
-        rtl: false,
-        color: rgb(0.08, 0.24, 0.54),
-        lineHeight: 16,
-      });
-      y -= 6;
-      continue;
-    }
-    if (block.type === 'paragraph' && block.segments) {
-      const fullText = block.segments
-        .map((s) => (s.kind === 'math' ? ` ${s.text} ` : s.text))
-        .join('')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (fullText) {
-        drawTextParagraph(fullText, {
-          size: 10.5,
-          rtl: Boolean(block.rtl),
-          lineHeight: 16,
-        });
-        y -= 6;
-      }
-      continue;
-    }
-    if ((block.type === 'itemize' || block.type === 'enumerate') && block.items) {
-      block.items.forEach((segs, idx) => {
-        const bullet = block.type === 'enumerate' ? `${idx + 1}. ` : '- ';
-        const text = segs.map((s) => s.text).join('').replace(/\s+/g, ' ').trim();
-        drawTextParagraph(`${bullet}${text}`, {
-          size: 10,
-          rtl: Boolean(block.rtl),
-          indent: 14,
-          lineHeight: 15,
-        });
-      });
-      y -= 6;
-      continue;
-    }
-    if (block.type === 'theorem' || block.type === 'frame') {
-      ensureSpace(34);
-      y -= 4;
-      if (block.title) {
-        drawTextParagraph(block.title, {
-          size: 10.5,
-          bold: true,
-          rtl: Boolean(block.rtl),
-          indent: 10,
-          color: rgb(0.08, 0.12, 0.22),
-          lineHeight: 15,
-        });
-      }
-      const bodyText = (block.segments || []).map((s) => s.text).join('').replace(/\s+/g, ' ').trim();
-      if (bodyText) {
-        drawTextParagraph(bodyText, {
-          size: 10,
-          rtl: Boolean(block.rtl),
-          indent: 10,
-          lineHeight: 15,
-        });
-      }
-      y -= 8;
-      continue;
-    }
-    if (block.type === 'table' && block.rows && block.rows.length > 0) {
-      ensureSpace(block.rows.length * 16 + 24);
-      if (block.caption) {
-        drawTextParagraph(block.caption, {
-          size: 9.5,
-          bold: true,
-          align: 'center',
-          rtl: RTL_CHAR_RE.test(block.caption),
-          color: rgb(0.28, 0.31, 0.36),
-          lineHeight: 15,
-        });
-      }
-      for (let rIdx = 0; rIdx < block.rows.length; rIdx++) {
-        const row = block.rows[rIdx];
-        const rowText = row.join('   |   ');
-        drawTextParagraph(rowText, {
-          size: 9.5,
-          bold: rIdx === 0,
-          mono: !RTL_CHAR_RE.test(rowText),
-          rtl: RTL_CHAR_RE.test(rowText),
-          align: 'center',
-          color: rgb(0.14, 0.17, 0.21),
-          lineHeight: 15,
-        });
-      }
-      y -= 8;
-      continue;
-    }
-    if (block.type === 'figure') {
-      const figLabel = block.caption || block.title || 'Figure';
-      const targetName = (block.title || '').trim().replace(/^\.\//, '');
-      const matchedAsset = targetName
-        ? meta.files?.find((f) => {
-            if (!f.binaryBase64) return false;
-            const norm = f.name.replace(/\\/g, '/').replace(/^\.\//, '');
-            const base = path.posix.basename(norm);
-            return norm === targetName || base === path.posix.basename(targetName);
-          })
-        : undefined;
-      let embeddedRendered = false;
-      if (matchedAsset?.binaryBase64) {
-        try {
-          const imgBytes = Buffer.from(matchedAsset.binaryBase64, 'base64');
-          const lowerName = matchedAsset.name.toLowerCase();
-          const embeddedImg = lowerName.endsWith('.png')
-            ? await pdfDoc.embedPng(imgBytes)
-            : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
-              ? await pdfDoc.embedJpg(imgBytes)
-              : null;
-          if (embeddedImg) {
-            const maxImgW = Math.min(MAX_WIDTH, 380);
-            const maxImgH = 260;
-            const scale = Math.min(maxImgW / embeddedImg.width, maxImgH / embeddedImg.height, 1);
-            const drawW = embeddedImg.width * scale;
-            const drawH = embeddedImg.height * scale;
-            ensureSpace(drawH + 34);
-            const drawX = MARGIN + (MAX_WIDTH - drawW) / 2;
-            page.drawImage(embeddedImg, {
-              x: drawX,
-              y: y - drawH,
-              width: drawW,
-              height: drawH,
-            });
-            y -= drawH + 10;
-            if (block.caption) {
-              drawTextParagraph(block.caption, {
-                size: 9.5,
-                align: 'center',
-                rtl: Boolean(block.rtl),
-                color: rgb(0.32, 0.36, 0.42),
-                lineHeight: 15,
-              });
-            }
-            embeddedRendered = true;
-          }
-        } catch {
-          embeddedRendered = false;
-        }
-      }
-      if (!embeddedRendered) {
-        ensureSpace(44);
-        drawTextParagraph(`[Figure: ${figLabel}]`, {
-          size: 9.5,
-          align: 'center',
-          rtl: Boolean(block.rtl),
-          color: rgb(0.32, 0.36, 0.42),
-          lineHeight: 15,
-        });
-      }
-      y -= 8;
-      continue;
-    }
-    if (block.type === 'code' && block.title) {
-      ensureSpace(24);
-      for (const codeLine of block.title.split('\n').slice(0, 12)) {
-        drawTextParagraph(codeLine, {
-          size: 9,
-          mono: true,
-          rtl: false,
-          indent: 10,
-          color: rgb(0.2, 0.22, 0.26),
-          lineHeight: 13,
-        });
-      }
-      y -= 6;
-    }
-  }
-
-  const bytes = await pdfDoc.save();
   return {
     buffer: Buffer.from(bytes),
-    pageCount: pdfDoc.getPageCount(),
+    pageCount,
   };
 }
+
 
 function formatTexEngineLog(
   _distribution: TexDistribution,
